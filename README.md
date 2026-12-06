@@ -236,7 +236,7 @@ MIT — see `LICENSE`.
 
 ## Changelog
 
-- **v1.1.0** --- Design methods and search moves.
+- **v1.1.0** --- Design methods, search moves and prior mapping. The version cited in the accompanying paper.
   - Swap moves (`swap_moves`, on by default): sub-plot swaps between whole plots and whole-plot swaps after each coordinate-exchange pass, in the binary and in the LMM search. With `swap_moves=0` the binary reproduces v1.0.0 exactly.
   - New `eval_method = "lmm"`: the D-optimal split-plot design for a normal linear mixed model, computed in Python without a prior (`pcl_designer/lmm_start.py`).
   - Linear-mixed-model warm start for the ordinal methods (`warm_start = "lmm"`, `lmm_gamma`, `lmm_starts`).
@@ -248,7 +248,7 @@ MIT — see `LICENSE`.
   - The web form lists the method right after the design structure and shows only the inputs the chosen method uses. The results page no longer shows the binary's raw output, which stays in the JSON download (`raw_stdout`).
   - Quadratic model terms in the web form: a *Full quadratic* quick-fill button, the hint `1 1` = quadratic term, result labels such as `WP1²`, and a validation error when a term's power is not below the factor's number of distinct levels (e.g. a squared two-level factor). The binary already accepted repeated indices in `modelTerms.csv`.
   - The binary's log line now reads "Search moves: coordinate exchange + sub-plot and whole-plot swaps". The search itself is unchanged.
-- **v1.0.0** --- First public release, the version cited in the accompanying paper.
+- **v1.0.0** --- First public release.
   - Coordinate-exchange search for split-plot designs with an ordinal response under the PCL copula surrogate (`copula_pcl`; Frank or Clayton copula) or the exact GLMM (`glmm_exact`), with the exact copula and the independence GLM available for diagnostics.
   - Fisher scores by central finite differences in the effective coordinates (the sub-plot linear predictors and the cutpoints), mapped to the full parameter vector by the chain rule: min(*p*, *n*+*K*-1) coordinates for the exact GLMM and min(*p*, *K*+1) for the PCL surrogate.
   - PCL block weighting 1/(n_i - 1), the standard composite-likelihood weighting for unequal cluster sizes (Varin, Reid & Firth, 2011, *Statistica Sinica* 21:5-42). For balanced designs it shifts the reported criterion by the constant *p* ln(*n*-1) and does not change design selection.
