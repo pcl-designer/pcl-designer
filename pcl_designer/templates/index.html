@@ -21,13 +21,28 @@
   <form id="design-form">
 
     <section>
-      <h2>Whole plot structure</h2>
+      <h2>Design structure</h2>
       <div class="grid">
         <label>
+          <span>Structure</span>
+          <select id="structure" name="structure">
+            <option value="split_plot" selected>Split-plot (hard-to-change factors set once per whole plot)</option>
+            <option value="completely_randomized">Completely randomized (independent responses)</option>
+          </select>
+          <small id="structure-note-crd" hidden>Every run is set up independently, in random order, so the
+            responses are independent. Use the split-plot structure instead when some factors are hard to change
+            and runs are grouped, because analyzing grouped runs as independent understates the uncertainty of
+            the whole-plot effects.</small>
+        </label>
+        <label id="crd-n-field" hidden>
+          <span>Number of runs <em>(N)</em></span>
+          <input type="number" id="N" name="N" min="4" step="1" value="16">
+        </label>
+        <label id="m-field">
           <span>Number of whole plots <em>(m)</em></span>
           <input type="number" id="m" name="m" min="2" step="1" value="10" required>
         </label>
-        <label>
+        <label id="n-field">
           <span>Sub-plots per whole plot <em>(n)</em></span>
           <input type="text" id="n" name="n" value="4" required
                  pattern="^\s*\d+(\s*,\s*\d+)*\s*$"
@@ -42,16 +57,48 @@
     </section>
 
     <section>
-      <h2>Response model</h2>
+      <h2>Method</h2>
       <div class="grid">
         <label>
+          <span>Design method</span>
+          <select id="eval-method" name="eval_method">
+            <option value="copula_pcl" selected data-crd="">PCL surrogate (ordinal; recommended when effects are expected away from zero)</option>
+            <option value="glmm_exact" data-crd="">Exact GLMM (ordinal reference; slow for large blocks or many categories)</option>
+            <option value="lmm" data-crd="Linear model (no prior; normal response; seconds)">Linear mixed model (no prior; seconds; adequate when the prior is centered at zero)</option>
+            <option value="indep_glm" data-crd="Ordinal GLM (cumulative logit; prior on the coefficients)">Independence GLM (ignores whole-plot correlation; reference only)</option>
+          </select>
+        </label>
+      </div>
+      <p class="hint" id="method-guide">
+        <strong>Which method?</strong> If you expect no particular direction or size for the
+        effects (a prior centered at zero), the linear-mixed-model design is as efficient as the
+        ordinal designs and takes seconds. If prior knowledge places the effects away from zero,
+        use an ordinal criterion. The exact GLMM is the reference when each whole plot's
+        K<sup>n</sup> outcomes are affordable. The PCL surrogate gives designs of the same quality
+        at a fraction of the cost and is the choice for larger blocks or more categories.
+        The independence GLM is provided for comparison only.
+      </p>
+      <p class="hint" id="method-guide-crd" hidden>
+        <strong>Which method?</strong> The ordinal GLM is the cumulative logit model for independent
+        responses, and its D-optimal design depends on the prior on the coefficients. If you expect no
+        particular direction or size for the effects (a prior centered at zero), the D-optimal design for a
+        normal response, the linear-model option, is a good choice and takes seconds. If prior knowledge
+        places the effects away from zero, use the ordinal GLM. With independent responses there is no
+        whole-plot variance, so the prior is used as entered.
+      </p>
+    </section>
+
+    <section>
+      <h2>Response model</h2>
+      <div class="grid">
+        <label id="K-field">
           <span>Ordinal categories <em>(K)</em></span>
           <input type="number" id="K" name="K" min="2" step="1" value="4" required>
         </label>
         <label id="sigma2-field" hidden>
           <span>Whole-plot variance <em>(&sigma;<sup>2</sup>)</em></span>
           <input type="number" id="sigma2" name="sigma2_fixed" min="0" step="0.1" value="2.5">
-          <small>Used only by the exact GLMM evaluator.</small>
+          <small id="sigma2-help">Used by the exact GLMM in its criterion, by every ordinal method to map the prior when the prior and the method are on different scales, and by the linear mixed model through &gamma; = &sigma;<sup>2</sup>/(&pi;<sup>2</sup>/3).</small>
         </label>
         <label id="copula-family-field">
           <span>Copula family</span>
@@ -97,68 +144,79 @@
       <h2>Factors</h2>
       <p class="hint">
         Enter level sets as comma-separated numbers (typical 2-level: <code>-1, 1</code>).
-        Whole-plot factors are hard-to-change; sub-plot factors are easy-to-change.
+        <span id="factors-hint-sp">Whole-plot factors are hard-to-change. Sub-plot factors are easy-to-change.</span>
       </p>
-      <div class="subsection">
+      <div class="subsection" id="wp-subsection">
         <h3>Whole-plot factors</h3>
         <div id="wp-factors"></div>
         <button type="button" class="ghost" onclick="addFactor('wp')">+ Add whole-plot factor</button>
       </div>
       <div class="subsection">
-        <h3>Sub-plot factors</h3>
+        <h3 id="sp-heading">Sub-plot factors</h3>
         <div id="sp-factors"></div>
-        <button type="button" class="ghost" onclick="addFactor('sp')">+ Add sub-plot factor</button>
+        <button type="button" class="ghost" id="add-sp-btn" onclick="addFactor('sp')">+ Add sub-plot factor</button>
       </div>
     </section>
 
     <section>
       <h2>Model terms</h2>
       <p class="hint">
-        One term per line. Use factor indices (1-based, in the order they appear above:
-        whole-plot factors first, then sub-plot factors).
-        <code>1</code> = main effect of factor 1; <code>1 3</code> = interaction A&times;C.
+        One term per line. Use factor indices (1-based, in the order they appear above<span id="terms-order-sp">:
+        whole-plot factors first, then sub-plot factors</span>).
+        <code>1</code> = main effect of factor 1; <code>1 3</code> = interaction A&times;C;
+        <code>1 1</code> = quadratic term of factor 1 (needs at least 3 levels, e.g. <code>-1, 0, 1</code>).
       </p>
       <div class="quick-fill">
         <button type="button" class="ghost" onclick="fillTerms('main')">Main effects only</button>
         <button type="button" class="ghost" onclick="fillTerms('main2fi')">Main + 2FI</button>
+        <button type="button" class="ghost" onclick="fillTerms('fullquad')">Full quadratic</button>
       </div>
-      <textarea id="model-terms" rows="6" placeholder="1&#10;2&#10;3&#10;1 2"></textarea>
+      <textarea id="model-terms" rows="6" placeholder="1&#10;2&#10;3&#10;1 2&#10;1 1"></textarea>
+      <p id="terms-note" class="hint" hidden></p>
     </section>
 
     <section>
       <h2>Advanced (optional)</h2>
       <details>
-        <summary>Method, prior, timeout&hellip;</summary>
+        <summary>Search moves, restarts, warm start, prior, timeout&hellip;</summary>
         <div class="grid">
-          <label>
-            <span>Surrogate / evaluator</span>
-            <select id="eval-method" name="eval_method">
-              <option value="copula_pcl" selected>copula_pcl (PCL surrogate &mdash; recommended)</option>
-              <option value="glmm_exact">glmm_exact (exact GLMM &mdash; slow)</option>
-              <option value="glmm_approx">glmm_approx (independence GLM &mdash; reference)</option>
-            </select>
-            <small>
-              PCL surrogate uses the copula family and &lambda;; exact GLMM uses
-              &sigma;<sup>2</sup> only; independence GLM uses neither. The relevant field appears
-              under <em>Response model</em>.
-            </small>
-          </label>
-          <label>
+          <label id="crit-mode-field">
             <span>Criterion mode</span>
             <select id="crit-mode" name="crit_mode">
               <option value="average" selected>average (pseudo-Bayesian D)</option>
               <option value="minimax">minimax</option>
             </select>
           </label>
-          <label>
+          <label id="timeout-field">
             <span>Timeout (seconds)</span>
             <input type="number" id="timeout-sec" name="timeout_sec" min="10" step="10" value="600">
           </label>
-          <label>
+          <label id="num-starts-field">
             <span>CE restarts (num_starts)</span>
             <input type="number" id="num-starts" name="num_starts" min="1" max="1024" step="1" value="15">
           </label>
-          <label>
+          <label id="swap-field">
+            <span>Search moves</span>
+            <span class="checkbox-row"><input type="checkbox" id="swap-moves" name="swap_moves" checked> Swap moves (recommended)</span>
+            <small>After each coordinate-exchange pass, try swapping the sub-plot settings of two runs in
+              different whole plots and the settings of two whole plots. Finds better designs at a
+              modest extra cost per restart. Clear the box for coordinate exchange alone (v1.0.0).</small>
+          </label>
+          <label id="warm-start-field">
+            <span>Warm start</span>
+            <select id="warm-start" name="warm_start">
+              <option value="" selected>none (random starts)</option>
+              <option value="lmm">linear-mixed-model design</option>
+            </select>
+            <small>Starts restart 1 from the D-optimal split-plot design for a normal response
+              (whole-plot-to-residual variance ratio &gamma; = &sigma;&sup2;/(&pi;&sup2;/3) unless set below).
+              Close to optimal when the coefficient prior is centered at zero; a strong starting point otherwise.</small>
+          </label>
+          <label id="lmm-gamma-field">
+            <span>LMM variance ratio &gamma; (optional)</span>
+            <input type="number" id="lmm-gamma" name="lmm_gamma" min="0" step="any" placeholder="blank &rarr; &sigma;&sup2;/(&pi;&sup2;/3)">
+          </label>
+          <label id="quadrature-field">
             <span>Prior integration</span>
             <select id="quadrature" name="quadrature">
               <option value="axial" selected>axial, 2p nodes (fast)</option>
@@ -167,6 +225,11 @@
             <small id="quad-note">Axial: 2p nodes. G-J-S: 1 + 2(p+1)(p+2) nodes, roughly 10-20&times; the run time; use it when the prior is wide.</small>
           </label>
         </div>
+        <p id="lmm-prior-note" class="hint" hidden>
+          This method uses no prior, so the prior inputs, prior integration and criterion mode are
+          hidden. Its search runs 100 restarts in seconds, so the restart count and timeout are hidden too.
+        </p>
+        <div id="prior-fields">
         <div class="grid">
           <label>
             <span>Prior mean &mu; (length p)</span>
@@ -187,12 +250,26 @@
             </small>
           </label>
         </div>
+        <label id="prior-scale-field">
+          <span>Prior is stated on</span>
+          <select id="prior-scale" name="prior_scale">
+            <option value="conditional" selected>Conditional scale (exact GLMM coefficients)</option>
+            <option value="population_averaged">Population-averaged scale (marginal coefficients)</option>
+          </select>
+          <small>The exact GLMM has conditional coefficients. The PCL surrogate and the independence GLM have
+            population-averaged coefficients, smaller by about c = (1 + 0.346&sigma;<sup>2</sup>)<sup>&minus;1/2</sup>
+            (Zeger, Liang and Albert, 1988). When the prior and the method are on different scales, the prior is
+            mapped: to the population-averaged scale, &alpha;<sub>1</sub> and every &beta; are multiplied by c and
+            log c is added to every log-gap, and the reverse for the conditional scale. Either scale works. Use the
+            one your prior knowledge is stated on.</small>
+        </label>
         <p class="hint">
           Prior is in gap coordinates with
           <code>p = (K - 1) + #terms = <span id="prior-dim">&mdash;</span></code>.
           Leave both blank for the defaults <code>&mu; = 0</code>,
           <code>&Sigma; = 0.25 I<sub>p</sub></code>.
         </p>
+        </div>
       </details>
     </section>
 
@@ -212,6 +289,18 @@
       <div>
         <span class="metric-label">Wall-clock</span>
         <span id="elapsed" class="metric-value">&mdash;</span>
+      </div>
+      <div id="structure-metric" hidden>
+        <span class="metric-label">Structure</span>
+        <span id="structure-info" class="metric-value">&mdash;</span>
+      </div>
+      <div id="pa-metric" hidden>
+        <span class="metric-label">Prior scale</span>
+        <span id="pa-info" class="metric-value">&mdash;</span>
+      </div>
+      <div id="lmm-metric" hidden>
+        <span class="metric-label">LMM warm start</span>
+        <span id="lmm-info" class="metric-value">&mdash;</span>
       </div>
       <div>
         <span class="metric-label">Design size</span>
@@ -275,8 +364,11 @@
     </p>
     <p class="hint">
       <em>Note on the criterion value:</em> the D-criterion above is
-      computed under the evaluator you selected (PCL surrogate, exact
-      GLMM, or independence GLM). When the evaluator is the PCL surrogate,
+      computed under the method you selected (PCL surrogate, exact
+      GLMM, linear mixed model, or independence GLM). For the linear mixed
+      model it is log det of the normal-response information
+      &Sigma;<sub>i</sub> X<sub>i</sub>&prime;V<sup>&minus;1</sup>X<sub>i</sub>, not an ordinal
+      D-criterion. When the method is the PCL surrogate,
       the number is the log-determinant of the surrogate information
       matrix &mdash; an approximation of the exact-GLMM D-criterion. The
       two agree closely in the paper's operating regime but are formally
@@ -290,11 +382,6 @@
     <div class="table-wrap">
       <table id="design-table"><thead></thead><tbody></tbody></table>
     </div>
-
-    <details class="raw">
-      <summary>Raw binary output (stdout)</summary>
-      <pre id="raw-stdout"></pre>
-    </details>
   </section>
 
   <section id="error" hidden class="error-box">

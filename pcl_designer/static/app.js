@@ -26,11 +26,18 @@ window.addEventListener("DOMContentLoaded", () => {
   // Hide σ² and λ inputs that aren't relevant to the selected evaluator.
   // - copula_pcl  → λ used, σ² ignored
   // - glmm_exact  → σ² used, λ ignored
-  // - glmm_approx → neither used
+  // - lmm         → σ² used (γ = σ²/(π²/3)), λ ignored
+  // - indep_glm   → neither used
   // Values still submit (the backend always needs *some* number), but the
   // user is no longer asked for inputs that don't affect the design.
   document.getElementById("eval-method").addEventListener("change", updateEvaluatorFields);
-  updateEvaluatorFields();
+  document.getElementById("structure").addEventListener("change", updateStructureFields);
+  // Fields whose relevance depends on other inputs (sigma^2 on the prior
+  // scale and on gamma, gamma on the warm start).
+  document.getElementById("prior-scale").addEventListener("change", updateEvaluatorFields);
+  document.getElementById("warm-start").addEventListener("change", updateEvaluatorFields);
+  document.getElementById("lmm-gamma").addEventListener("input", updateEvaluatorFields);
+  updateStructureFields();
 
   // Copula family and the sigma^2 -> lambda converter (PCL surrogate only).
   document.getElementById("copula-type").addEventListener("change", updateDependenceInfo);
@@ -59,18 +66,66 @@ window.addEventListener("DOMContentLoaded", () => {
 
 // --------------------------- Evaluator-dependent fields -----------------
 
+function setShown(id, on) {
+  // Show or hide a form field. The controls of a hidden field are disabled
+  // too, because the browser's form validation would otherwise block the
+  // submit, without visible feedback, on an invalid value the user cannot see.
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.hidden = !on;
+  el.querySelectorAll("input, select, textarea").forEach((c) => { c.disabled = !on; });
+}
+
 function updateEvaluatorFields() {
-  // Show σ² only for glmm_exact and λ only for copula_pcl. Hidden fields
-  // still carry their default values into the payload so the backend (which
-  // always reads sigma2_fixed and lambda_fixed from config.txt) doesn't see
-  // missing keys, but the user is no longer shown irrelevant inputs.
+  // Show only the inputs the selected method and structure use. Hidden fields
+  // still carry their default values into the payload where the backend
+  // needs some number.
   const method = document.getElementById("eval-method").value;
-  const sigmaField = document.getElementById("sigma2-field");
-  const lambdaField = document.getElementById("lambda-field");
-  sigmaField.hidden = method !== "glmm_exact";
-  lambdaField.hidden = method !== "copula_pcl";
-  document.getElementById("copula-family-field").hidden = method !== "copula_pcl";
-  document.getElementById("converter-field").hidden = method !== "copula_pcl";
+  const crd = isCrd();
+  const isLmm = method === "lmm";
+  const show = setShown;
+  // K: the LMM design does not depend on the number of categories.
+  show("K-field", !isLmm);
+  // sigma^2: used by the exact GLMM in its criterion, by the PCL surrogate and
+  // the independence GLM only to map a conditional-scale prior, and by the LMM
+  // only to set gamma when gamma is left blank. A completely randomized design
+  // has no whole-plot variance.
+  const priorScale = document.getElementById("prior-scale").value;
+  const gammaBlank = document.getElementById("lmm-gamma").value.trim() === "";
+  let sigmaUse = null;
+  if (!crd) {
+    if (method === "glmm_exact") {
+      sigmaUse = "The exact GLMM uses it in its criterion.";
+    } else if (method === "copula_pcl" || method === "indep_glm") {
+      if (priorScale === "conditional") {
+        sigmaUse = "Used only to map your prior, stated on the conditional scale, to the " +
+          "population-averaged scale of this method (c = (1 + 0.346σ²)^(−1/2)).";
+      }
+    } else if (isLmm && gammaBlank) {
+      sigmaUse = "Sets the variance ratio γ = σ²/(π²/3) unless γ is given under Advanced.";
+    }
+  }
+  show("sigma2-field", sigmaUse !== null);
+  if (sigmaUse) document.getElementById("sigma2-help").textContent = sigmaUse;
+  // The LMM uses no prior and runs its own restarts in Python, so hide the
+  // prior inputs (mean, covariance, scale), prior integration, criterion mode,
+  // CE restarts and timeout for it.
+  for (const id of ["prior-fields", "quadrature-field", "crit-mode-field",
+                    "num-starts-field", "timeout-field"]) show(id, !isLmm);
+  show("lmm-prior-note", isLmm);
+  // Completely randomized: no prior mapping (no random effect), no swap moves
+  // (they cannot change a criterion that sums over independent runs), and the
+  // linear model has gamma = 0, so neither the warm start nor gamma applies.
+  show("prior-scale-field", !crd && !isLmm);
+  show("swap-field", !crd);
+  show("warm-start-field", !crd && !isLmm);
+  if (crd || isLmm) document.getElementById("warm-start").value = "";
+  // gamma: only for the LMM itself or the LMM warm start of an ordinal method.
+  const warmLmm = document.getElementById("warm-start").value === "lmm";
+  show("lmm-gamma-field", !crd && (isLmm || warmLmm));
+  show("lambda-field", method === "copula_pcl");
+  show("copula-family-field", method === "copula_pcl");
+  show("converter-field", method === "copula_pcl");
 }
 
 // --------------------------- Copula dependence --------------------------
@@ -211,7 +266,7 @@ function addFactor(kind, defaultLevels = "-1, 1") {
   const container = document.getElementById(`${kind}-factors`);
   const row = document.createElement("div");
   row.className = "factor-row";
-  const label = `${kind === WP ? "WP" : "SP"}${factorCount[kind]}`;
+  const label = factorRowLabel(kind, factorCount[kind]);
   row.innerHTML = `
     <label>
       <span>${label} levels (comma-separated)</span>
@@ -220,8 +275,11 @@ function addFactor(kind, defaultLevels = "-1, 1") {
     <button type="button" class="remove" aria-label="Remove ${label}">Remove</button>
   `;
   row.querySelector(".remove").addEventListener("click", () => {
+    // Read the kind at click time: switching to a completely randomized
+    // design moves whole-plot rows into the sub-plot list.
+    const k = row.querySelector("input[data-kind]").dataset.kind;
     row.remove();
-    relabelFactors(kind);
+    relabelFactors(k);
   });
   container.appendChild(row);
 }
@@ -231,10 +289,67 @@ function relabelFactors(kind) {
   factorCount[kind] = 0;
   container.querySelectorAll(".factor-row").forEach((row) => {
     factorCount[kind]++;
-    const label = `${kind === WP ? "WP" : "SP"}${factorCount[kind]}`;
+    const label = factorRowLabel(kind, factorCount[kind]);
     row.querySelector("label > span").textContent = `${label} levels (comma-separated)`;
     row.querySelector(".remove").setAttribute("aria-label", `Remove ${label}`);
   });
+}
+
+function isCrd() {
+  return document.getElementById("structure").value === "completely_randomized";
+}
+
+function factorRowLabel(kind, i) {
+  if (isCrd()) return `X${i}`;
+  return `${kind === WP ? "WP" : "SP"}${i}`;
+}
+
+// --------------------------- Design structure ---------------------------
+
+const CRD_METHODS = ["indep_glm", "lmm"];
+
+function updateStructureFields() {
+  const crd = isCrd();
+  const show = setShown;
+  show("m-field", !crd);
+  show("n-field", !crd);
+  show("crd-n-field", crd);
+  show("structure-note-crd", crd);
+
+  // A completely randomized design has no whole plots: move any whole-plot
+  // factor rows to the front of the factor list, keeping the factor order
+  // (and therefore the model-term indices) unchanged.
+  if (crd) {
+    const wpBox = document.getElementById("wp-factors");
+    const spBox = document.getElementById("sp-factors");
+    const wpRows = [...wpBox.querySelectorAll(".factor-row")];
+    wpRows.reverse().forEach((row) => {
+      row.querySelector("input[data-kind]").dataset.kind = SP;
+      spBox.insertBefore(row, spBox.firstChild);
+    });
+  }
+  show("wp-subsection", !crd);
+  show("factors-hint-sp", !crd);
+  show("sp-heading", !crd);
+  show("terms-order-sp", !crd);
+  document.getElementById("add-sp-btn").textContent = crd ? "+ Add factor" : "+ Add sub-plot factor";
+  relabelFactors(WP);
+  relabelFactors(SP);
+
+  // Methods: only the ordinal GLM and the linear model apply without whole plots.
+  const sel = document.getElementById("eval-method");
+  [...sel.options].forEach((opt) => {
+    if (opt.dataset.split === undefined) opt.dataset.split = opt.textContent;
+    const allowed = !crd || CRD_METHODS.includes(opt.value);
+    opt.hidden = !allowed;
+    opt.disabled = !allowed;
+    opt.textContent = crd && allowed ? opt.dataset.crd : opt.dataset.split;
+  });
+  if (crd && !CRD_METHODS.includes(sel.value)) sel.value = "indep_glm";
+  if (!crd && sel.value === "indep_glm") sel.value = "copula_pcl";
+  show("method-guide", !crd);
+  show("method-guide-crd", crd);
+  updateEvaluatorFields();
 }
 
 function readFactorLevels(kind) {
@@ -266,12 +381,30 @@ function fillTerms(kind) {
   if (numFactors === 0) return;
   const ta = document.getElementById("model-terms");
   const lines = [];
+  const note = document.getElementById("terms-note");
+  note.hidden = true;
   for (let i = 1; i <= numFactors; i++) lines.push(`${i}`);
-  if (kind === "main2fi") {
+  if (kind === "main2fi" || kind === "fullquad") {
     for (let i = 1; i <= numFactors; i++) {
       for (let j = i + 1; j <= numFactors; j++) {
         lines.push(`${i} ${j}`);
       }
+    }
+  }
+  if (kind === "fullquad") {
+    // Squared terms only for factors with at least 3 distinct levels;
+    // a squared two-level factor is confounded with the cutpoints.
+    const levels = readFactorLevels(WP).concat(readFactorLevels(SP));
+    const skipped = [];
+    for (let i = 1; i <= numFactors; i++) {
+      const distinct = new Set(levels[i - 1].filter((v) => !Number.isNaN(v))).size;
+      if (distinct >= 3) lines.push(`${i} ${i}`);
+      else skipped.push(i);
+    }
+    if (skipped.length > 0) {
+      note.textContent = `No squared term for factor${skipped.length > 1 ? "s" : ""} ${skipped.join(", ")}: ` +
+        "a quadratic term needs at least 3 levels (e.g. -1, 0, 1).";
+      note.hidden = false;
     }
   }
   ta.value = lines.join("\n");
@@ -431,7 +564,9 @@ function collectPayload() {
       return null;
     }
 
-    const prior = readPrior((K - 1) + modelTerms.length);
+    // The LMM uses no prior: skip the prior inputs so stale entries cannot
+    // block the request.
+    const prior = evalMethod === "lmm" ? {} : readPrior((K - 1) + modelTerms.length);
 
     const payload = {
       m, n, K,
@@ -446,9 +581,54 @@ function collectPayload() {
       timeout_sec: timeoutSec,
       num_starts: parseInt(document.getElementById("num-starts").value, 10) || 15,
       quadrature: (document.getElementById("quadrature") || {}).value || "axial",
+      swap_moves: (document.getElementById("swap-moves") || { checked: true }).checked,
+      ...(evalMethod === "lmm" ? {} : {
+        prior_scale: (document.getElementById("prior-scale") || { value: "conditional" }).value,
+      }),
       ...prior,
     };
+    if (evalMethod === "lmm") {
+      const g = parseFloat((document.getElementById("lmm-gamma") || {}).value);
+      if (!Number.isNaN(g)) payload.lmm_gamma = g;
+    }
+    const warm = (document.getElementById("warm-start") || {}).value || "";
+    if (warm === "lmm") {
+      payload.warm_start = "lmm";
+      const g = parseFloat((document.getElementById("lmm-gamma") || {}).value);
+      if (!Number.isNaN(g)) payload.lmm_gamma = g;
+    }
     if (seed !== undefined && !Number.isNaN(seed)) payload.seed = seed;
+    // A blank number in a field the method does not use (hidden) would reach
+    // the server as null. Leave it out so the server default applies. The LMM
+    // design does not depend on K, so a blank K is replaced by 2 for it.
+    if (evalMethod === "lmm" && !(Number.isInteger(payload.K) && payload.K >= 2)) payload.K = 2;
+    const fieldOf = { sigma2_fixed: "sigma2-field", lambda_fixed: "lambda-field",
+                      timeout_sec: "timeout-field", copula_type: "copula-family-field" };
+    for (const [key, id] of Object.entries(fieldOf)) {
+      const hidden = document.getElementById(id).hidden;
+      if (hidden && typeof payload[key] === "number" && !Number.isFinite(payload[key])) delete payload[key];
+    }
+    if (isCrd()) {
+      // Completely randomized: N runs, every factor in sp_levels, and none of
+      // the whole-plot settings (the server fixes the rest).
+      const N = parseInt(document.getElementById("N").value, 10);
+      if (!Number.isInteger(N) || N < 4) {
+        showError("Enter the number of runs N (at least 4).");
+        return null;
+      }
+      const crdPayload = {
+        structure: "completely_randomized", N, K: payload.K,
+        eval_method: evalMethod,
+        wp_levels: [],
+        sp_levels: spLevels,
+        model_terms: modelTerms,
+      };
+      for (const key of ["crit_mode", "timeout_sec", "num_starts", "quadrature",
+                         "prior_mean", "prior_cov", "seed"]) {
+        if (payload[key] !== undefined) crdPayload[key] = payload[key];
+      }
+      return crdPayload;
+    }
     return payload;
   } catch (e) {
     showError(`Form read error: ${e.message}`);
@@ -484,14 +664,49 @@ function renderMetrics(result, echo) {
   // of the surrogate information matrix — NOT the exact-GLMM D-criterion.
   // The two agree closely under the paper's operating regime but are
   // formally distinct quantities; being explicit prevents confusion.
+  const crdEcho = echo && echo.structure === "completely_randomized";
   document.getElementById("d-criterion-label").textContent =
-    `D-criterion (${evaluatorDisplayName(echo && echo.eval_method)}` +
-    (echo && echo.eval_method === "copula_pcl" && echo.copula_family
-      ? `, ${echo.copula_family} copula)` : ")");
+    crdEcho
+      ? (echo.eval_method === "lmm"
+          ? "Linear-model criterion (log det X′X)"
+          : "D-criterion (ordinal GLM, independent runs)")
+      : echo && echo.eval_method === "lmm"
+      ? `LMM criterion (log det X′V⁻¹X, γ = ${(result.lmm_gamma ?? echo.lmm_gamma).toFixed(3)})`
+      : `D-criterion (${evaluatorDisplayName(echo && echo.eval_method)}` +
+        (echo && echo.eval_method === "copula_pcl" && echo.copula_family
+          ? `, ${echo.copula_family} copula)` : ")");
   document.getElementById("elapsed").textContent = `${result.elapsed_sec.toFixed(1)} s`;
+  const lmmEl = document.getElementById("lmm-metric");
+  if (lmmEl) {
+    const li = result.lmm_start;
+    lmmEl.hidden = !li;
+    if (li) {
+      document.getElementById("lmm-info").textContent =
+        `γ = ${li.gamma.toFixed(3)}, built in ${li.elapsed_sec.toFixed(1)} s (restart 1)`;
+    }
+  }
+  const stEl = document.getElementById("structure-metric");
+  if (stEl) {
+    stEl.hidden = !crdEcho;
+    if (crdEcho) {
+      document.getElementById("structure-info").textContent =
+        `completely randomized, N = ${echo.N} runs` +
+        (echo.eval_method === "lmm" ? "" : ", prior used as entered");
+    }
+  }
+  const paEl = document.getElementById("pa-metric");
+  if (paEl) {
+    const mapping = echo && echo.prior_mapping;
+    const mapped = mapping === "to_population_averaged" || mapping === "to_conditional";
+    paEl.hidden = !mapped;
+    if (mapped) {
+      const target = mapping === "to_conditional" ? "conditional" : "population-averaged";
+      document.getElementById("pa-info").textContent =
+        `mapped to ${target} (c = ${echo.pa_constant.toFixed(3)})`;
+    }
+  }
   document.getElementById("dimensions").textContent = `${result.n_rows} × ${result.n_cols}`;
   document.getElementById("seed-used").textContent = echo.seed;
-  document.getElementById("raw-stdout").textContent = result.raw_stdout || "(no stdout)";
 }
 
 // --------------------------- Exact-GLMM refinement -------------
@@ -649,21 +864,19 @@ function rerenderDesignTable() {
 
   const visibleCols = visibleColumnIndices(result.n_cols, echo, showInteractions);
   const labels = columnLabels(result.n_cols, echo).filter((_, i) => visibleCols.includes(i));
-  const nSizes = (echo && echo.n_sizes) || [];
-  const blockForRow = buildBlockLookup(nSizes, result.n_rows);
+  const ctx = contextColumn(echo, result.n_rows);
 
   const headerRow = document.createElement("tr");
-  headerRow.innerHTML = `<th>Run</th><th>Block</th>` +
+  headerRow.innerHTML = `<th>Run</th><th>${ctx.header}</th>` +
     labels.map((label) => `<th>${label}</th>`).join("");
   thead.appendChild(headerRow);
 
   result.design_matrix.forEach((row, rowIdx) => {
     const tr = document.createElement("tr");
-    const block = blockForRow[rowIdx];
     const visibleCells = visibleCols.map((ci) => fmtNum(row[ci]));
     tr.innerHTML =
       `<td>${rowIdx + 1}</td>` +
-      `<td class="wp-block-col">${block}</td>` +
+      `<td class="wp-block-col">${ctx.values[rowIdx]}</td>` +
       visibleCells.map((v) => `<td>${v}</td>`).join("");
     tbody.appendChild(tr);
   });
@@ -692,6 +905,16 @@ function columnLabels(ncols, echo) {
     labels.push(`X${labels.length + 1}`);
   }
   return labels;
+}
+
+function contextColumn(echo, nRows) {
+  // Second column of the table and downloads: the whole plot of each run for
+  // a split-plot design, or the randomized run order (fixed by the seed) for
+  // a completely randomized design.
+  if (echo && echo.structure === "completely_randomized" && Array.isArray(echo.run_order)) {
+    return { header: "Run order", values: echo.run_order };
+  }
+  return { header: "Block", values: buildBlockLookup((echo && echo.n_sizes) || [], nRows) };
 }
 
 function buildBlockLookup(nSizes, totalRows) {
@@ -727,7 +950,8 @@ function evaluatorDisplayName(evalMethod) {
   switch (evalMethod) {
     case "copula_pcl":  return "PCL surrogate";
     case "glmm_exact":  return "exact GLMM";
-    case "glmm_approx": return "independence GLM";
+    case "lmm":         return "linear mixed model";
+    case "indep_glm":   return "independence GLM";
     default:            return evalMethod || "unknown evaluator";
   }
 }
@@ -744,13 +968,12 @@ function downloadRunSheet() {
     : Array.from({ length: lastResult.n_cols }, (_, i) => i); // fallback: full
   const labels = columnLabels(lastResult.n_cols, echo);
   const visibleLabels = meIdx.map((i) => labels[i]);
-  const nSizes = echo.n_sizes || [];
-  const blockForRow = buildBlockLookup(nSizes, lastResult.n_rows);
+  const ctx = contextColumn(echo, lastResult.n_rows);
 
-  const header = ["Run", "Block", ...visibleLabels].join(",");
+  const header = ["Run", ctx.header, ...visibleLabels].join(",");
   const rows = lastResult.design_matrix.map((row, rowIdx) => {
     const visible = meIdx.map((ci) => row[ci]);
-    return [rowIdx + 1, blockForRow[rowIdx], ...visible].join(",");
+    return [rowIdx + 1, ctx.values[rowIdx], ...visible].join(",");
   });
   triggerDownload("run_sheet.csv", [header, ...rows].join("\n"), "text/csv");
 }
@@ -761,12 +984,11 @@ function downloadModelMatrix() {
   if (!lastResult) return;
   const echo = lastEcho || {};
   const labels = columnLabels(lastResult.n_cols, echo);
-  const nSizes = echo.n_sizes || [];
-  const blockForRow = buildBlockLookup(nSizes, lastResult.n_rows);
+  const ctx = contextColumn(echo, lastResult.n_rows);
 
-  const header = ["Run", "Block", ...labels].join(",");
+  const header = ["Run", ctx.header, ...labels].join(",");
   const rows = lastResult.design_matrix.map((row, rowIdx) =>
-    [rowIdx + 1, blockForRow[rowIdx], ...row].join(",")
+    [rowIdx + 1, ctx.values[rowIdx], ...row].join(",")
   );
   triggerDownload("model_matrix.csv", [header, ...rows].join("\n"), "text/csv");
 }

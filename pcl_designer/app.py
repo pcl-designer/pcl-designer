@@ -36,6 +36,9 @@ def create_app() -> Flask:
             "ok": True,
             "result": result,
             "echo": {
+                "structure": params["structure"],
+                "N": params["N"],
+                "run_order": params["run_order"],
                 "m": params["m"],
                 "K": params["K"],
                 "n_sizes": params["n_sizes"],
@@ -54,7 +57,15 @@ def create_app() -> Flask:
                 "num_starts": params["num_starts"],
                 "quadrature": params["quadrature"],
                 "quad_nodes": params["quad_nodes"],
-                "warm_start": params["start_design"] is not None,
+                "swap_moves": params["swap_moves"],
+                "prior_scale": params["prior_scale"],
+                "prior_mapping": params["prior_mapping"],
+                "pa_mapping": params["pa_mapping"],
+                "pa_constant": params["pa_constant"],
+                "lmm_gamma": params["lmm_gamma"],
+                "warm_start": params["start_design"] is not None or params["warm_start"] == "lmm",
+                "warm_start_kind": "lmm" if params["warm_start"] == "lmm"
+                else ("design" if params["start_design"] is not None else None),
             },
         })
 

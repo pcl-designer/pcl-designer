@@ -19,6 +19,7 @@ int pcl_num_starts = 15;
 char pcl_quadrature[32] = "axial";
 int pcl_gjs_radii = 2;
 int pcl_gjs_rotations = 1;
+int pcl_swap_moves = 0;       /* v1.1.0: 1 = add whole-plot swap moves to coordinate exchange */
 int pcl_write_restarts = 0;   /* 1 = write restart_design_NN.csv + restart_diagnostics.csv */
 
 /*
@@ -75,6 +76,7 @@ void parse_config(double *m, double *K, double *sd,
             else if (strcmp(key, "gjs_radii") == 0) pcl_gjs_radii = (int)atof(val);
             else if (strcmp(key, "gjs_rotations") == 0) pcl_gjs_rotations = (int)atof(val);
             else if (strcmp(key, "write_restarts") == 0) pcl_write_restarts = (int)atof(val);
+            else if (strcmp(key, "swap_moves") == 0) pcl_swap_moves = (int)atof(val);
         }
     }
     fclose(f);
@@ -231,6 +233,7 @@ int main(int argc, char **argv) {
     if (pcl_num_starts < 1) pcl_num_starts = 1;
     if (pcl_num_starts > PCL_MAX_STARTS) pcl_num_starts = PCL_MAX_STARTS;
     printf("Restarts: %d\n", pcl_num_starts);
+    if (pcl_swap_moves) printf("Search moves: coordinate exchange + sub-plot and whole-plot swaps\n");
     if (warm) printf("Warm start: start_design.csv (%d x %d) replaces restart 1\n",
                      startX->size[0], startX->size[1]);
     printf("Prior coordinates: GAP (alpha_1, log Delta_1, log Delta_2, beta)\n");
@@ -271,7 +274,7 @@ int main(int argc, char **argv) {
         "quadrature", qSz, wpL_data, wpL_size, spL_data, spL_size, mTerms,
         evalMeth, pSz, critMode, cSz, cType,
         s2_data, s2_sz, lam_data, lam_sz, sd,
-        (double)pcl_num_starts, startX,
+        (double)pcl_num_starts, startX, (double)pcl_swap_moves,
         optX, &optCrit, allDesigns, allCrits_data, allCrits_size);
 
     time(&end_t);

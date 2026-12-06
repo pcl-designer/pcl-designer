@@ -4,7 +4,7 @@
  * File: DesignWizardVn_App_GapPrimary.c
  *
  * MATLAB Coder version            : 24.1
- * C/C++ source code generated on  : 08-Oct-2026 16:49:52
+ * C/C++ source code generated on  : 23-Nov-2026 17:13:35
  */
 
 /* Include Files */
@@ -174,7 +174,7 @@ static int coordinate_exchange_otf(
     bool is_glmm_exact, bool is_copula_pcl, bool is_copula_pcl_godambe,
     bool is_indep_glm, const emxArray_cell_wrap_0 *modelTerms,
     double num_starts, bool has_start, const emxArray_real_T *start_idx_vec,
-    double best_idx_data[], emxArray_real_T *best_idxs,
+    double swap_moves, double best_idx_data[], emxArray_real_T *best_idxs,
     double best_crits_data[], double *best_crit, int *best_crits_size);
 
 static double copula_pmf_eta(const double y[2], const double xb[2],
@@ -1639,8 +1639,7 @@ static void c_computeFisher_Copula(const emxArray_real_T *theta,
       }
     }
     PrY_data[b_i] = fmax(pr, 2.2204460492503131E-16);
-    /*  Lemma-1 chain-rule score over min(p, n_sub+K-1) effective
-     * coordinates */
+    /*  Lemma-1 chain-rule score over min(p, n_sub+K-1) effective coordinates */
     /*  (the n_sub linear predictors of the term -- 2 for a PCL pair -- and the
      * K-1 */
     /*  cutpoints), mapped to theta by the chain rule. Reproduces the
@@ -2727,8 +2726,7 @@ static double computeCriterion_otf(
   } else {
     sp_val_idx = minimum(logDets);
   }
-  /*  Guard: the G-J-S rule has negative vertex weights for p > 7. A node
-   */
+  /*  Guard: the G-J-S rule has negative vertex weights for p > 7. A node */
   /*  whose information is singular (fast_logdet returns -1e20) times a negative
    */
   /*  weight would score the design +huge, so any failed node rejects the
@@ -3320,8 +3318,7 @@ static void computeFisher_GLMM_Exact(const emxArray_real_T *theta,
       pr += dv1[j] * pr_cond;
     }
     PrY_data[iy] = fmax(pr, 2.2204460492503131E-16);
-    /*  Lemma-1 chain-rule score over min(p, n+K-1) effective
-     * coordinates */
+    /*  Lemma-1 chain-rule score over min(p, n+K-1) effective coordinates */
     /*  (the n sub-plot linear predictors and the K-1 cutpoints), mapped to
      * theta by */
     /*  the chain rule. Reproduces the all-parameter finite-difference score
@@ -3594,6 +3591,7 @@ static void computeFisher_GLMM_Exact(const emxArray_real_T *theta,
  *                double num_starts
  *                bool has_start
  *                const emxArray_real_T *start_idx_vec
+ *                double swap_moves
  *                double best_idx_data[]
  *                emxArray_real_T *best_idxs
  *                double best_crits_data[]
@@ -3613,23 +3611,26 @@ static int coordinate_exchange_otf(
     bool is_glmm_exact, bool is_copula_pcl, bool is_copula_pcl_godambe,
     bool is_indep_glm, const emxArray_cell_wrap_0 *modelTerms,
     double num_starts, bool has_start, const emxArray_real_T *start_idx_vec,
-    double best_idx_data[], emxArray_real_T *best_idxs,
+    double swap_moves, double best_idx_data[], emxArray_real_T *best_idxs,
     double best_crits_data[], double *best_crit, int *best_crits_size)
 {
-  emxArray_real_T *r;
+  emxArray_real_T *block_of;
   emxArray_real_T *start_designs;
   double idx_data[5000];
   const double *lb_data;
+  const double *n_data;
   const double *start_idx_vec_data;
   const double *ub_data;
-  double best_v_crit;
   double best_val;
   double current_crit;
   double d1;
   double new_crit;
+  double vb;
   double *best_idxs_data;
-  double *r1;
+  double *block_of_data;
   double *start_designs_data;
+  int a;
+  int b;
   int b_start_idx;
   int best_idx_size;
   int i;
@@ -3637,14 +3638,17 @@ static int coordinate_exchange_otf(
   int i2;
   int iter;
   int k;
+  int loop_ub;
   int nx;
+  unsigned int rr;
   int start_idx;
-  int v;
   int val;
+  bool do_swaps;
   bool improved;
   start_idx_vec_data = start_idx_vec->data;
   ub_data = ub->data;
   lb_data = lb->data;
+  n_data = n->data;
   num_starts = fmax(1.0, fmin(1024.0, rt_roundd_snf(num_starts)));
   *best_crits_size = (int)num_starts;
   for (i = 0; i < *best_crits_size; i++) {
@@ -3669,40 +3673,39 @@ static int coordinate_exchange_otf(
   for (i = 0; i < nx; i++) {
     start_designs_data[i] = 0.0;
   }
-  emxInit_real_T(&r, 1);
+  emxInit_real_T(&block_of, 1);
   for (start_idx = 0; start_idx < *best_crits_size; start_idx++) {
-    b_rand(nvars, r);
-    r1 = r->data;
+    b_rand(nvars, block_of);
+    block_of_data = block_of->data;
     if (ub->size[0] == 1) {
       i = lb->size[0];
     } else {
       i = ub->size[0];
     }
-    if ((ub->size[0] == lb->size[0]) && (r->size[0] == i)) {
-      nx = r->size[0];
+    if ((ub->size[0] == lb->size[0]) && (block_of->size[0] == i)) {
+      nx = block_of->size[0];
       for (i = 0; i < nx; i++) {
-        r1[i] *= ub_data[i] - lb_data[i];
+        block_of_data[i] *= ub_data[i] - lb_data[i];
       }
     } else {
-      binary_expand_op_5(r, ub, lb);
-      r1 = r->data;
+      binary_expand_op_5(block_of, ub, lb);
+      block_of_data = block_of->data;
     }
-    nx = r->size[0];
+    nx = block_of->size[0];
     for (k = 0; k < nx; k++) {
-      r1[k] = rt_roundd_snf(r1[k]);
+      block_of_data[k] = rt_roundd_snf(block_of_data[k]);
     }
-    if (lb->size[0] == r->size[0]) {
+    if (lb->size[0] == block_of->size[0]) {
       nx = start_designs->size[0];
       for (i = 0; i < nx; i++) {
         start_designs_data[i + start_designs->size[0] * start_idx] =
-            lb_data[i] + r1[i];
+            lb_data[i] + block_of_data[i];
       }
     } else {
-      binary_expand_op_4(start_designs, start_idx, lb, r);
+      binary_expand_op_4(start_designs, start_idx, lb, block_of);
       start_designs_data = start_designs->data;
     }
   }
-  emxFree_real_T(&r);
   if (has_start) {
     nx = start_designs->size[0];
     for (i = 0; i < nx; i++) {
@@ -3710,14 +3713,35 @@ static int coordinate_exchange_otf(
     }
     /*  warm start replaces restart 1 */
   }
+  /*  Whole plot of each sub-plot row (for the optional swap moves) */
+  nx = (int)N;
+  i = block_of->size[0];
+  block_of->size[0] = (int)N;
+  emxEnsureCapacity_real_T(block_of, i);
+  block_of_data = block_of->data;
+  for (i = 0; i < nx; i++) {
+    block_of_data[i] = 0.0;
+  }
+  rr = 0U;
+  i = (int)m;
+  for (start_idx = 0; start_idx < i; start_idx++) {
+    nx = (int)n_data[start_idx];
+    for (k = 0; k < nx; k++) {
+      block_of_data[(int)(rr + (unsigned int)k)] = (double)start_idx + 1.0;
+    }
+    if (nx - 1 >= 0) {
+      rr += (unsigned int)nx;
+    }
+  }
+  do_swaps = (swap_moves > 0.0);
   nx = *best_crits_size - 1;
 #pragma omp parallel for num_threads(omp_get_max_threads()) private(           \
-        new_crit, best_v_crit, best_val, iter, improved, current_crit,         \
-            idx_data, i1, v, d1, i2, val)
+        new_crit, vb, best_val, iter, improved, current_crit, idx_data,        \
+            loop_ub, i1, d1, i2, val, a, b)
 
   for (b_start_idx = 0; b_start_idx <= nx; b_start_idx++) {
-    iter = start_designs->size[0];
-    for (i1 = 0; i1 < iter; i1++) {
+    loop_ub = start_designs->size[0];
+    for (i1 = 0; i1 < loop_ub; i1++) {
       idx_data[i1] =
           start_designs_data[i1 + start_designs->size[0] * b_start_idx];
     }
@@ -3733,41 +3757,107 @@ static int coordinate_exchange_otf(
       improved = false;
       iter++;
       i1 = (int)nvars;
-      for (v = 0; v < i1; v++) {
-        d1 = idx_data[v];
+      for (loop_ub = 0; loop_ub < i1; loop_ub++) {
+        d1 = idx_data[loop_ub];
         best_val = d1;
-        best_v_crit = current_crit;
-        i2 = (int)ub_data[v];
+        vb = current_crit;
+        i2 = (int)ub_data[loop_ub];
         for (val = 0; val < i2; val++) {
           if (!((double)val + 1.0 == d1)) {
-            idx_data[v] = (double)val + 1.0;
+            idx_data[loop_ub] = (double)val + 1.0;
             new_crit = computeCriterion_otf(
                 idx_data, m, n, N, weights, p, crit_mode_data, crit_mode_size,
                 wp_combos, sp_combos, thetaGrid, K_int, q, sigma2_fixed_data,
                 sigma2_fixed_size, lambda_fixed_data, lambda_fixed_size,
                 copulaType, is_glmm_approx, is_glmm_exact, is_copula_pcl,
                 is_copula_pcl_godambe, is_indep_glm, modelTerms);
-            if (new_crit > best_v_crit + 1.0E-9) {
-              best_v_crit = new_crit;
+            if (new_crit > vb + 1.0E-9) {
+              vb = new_crit;
               best_val = (double)val + 1.0;
             }
           }
         }
         if (best_val != d1) {
-          idx_data[v] = best_val;
-          current_crit = best_v_crit;
+          idx_data[loop_ub] = best_val;
+          current_crit = vb;
           improved = true;
         } else {
-          idx_data[v] = d1;
+          idx_data[loop_ub] = d1;
+        }
+      }
+      if (do_swaps) {
+        /*  (v1.1.0) Swap the sub-plot settings of two runs in different whole
+         */
+        /*  plots, then the whole-plot settings of two whole plots. Coordinate
+         */
+        /*  exchange cannot make these moves without passing through a worse
+         * design. */
+        i1 = (int)(N - 1.0);
+        for (a = 0; a < i1; a++) {
+          i2 = (int)(N + (1.0 - (((double)a + 1.0) + 1.0)));
+          for (b = 0; b < i2; b++) {
+            best_val = (((double)a + 1.0) + 1.0) + (double)b;
+            if (block_of_data[a] != block_of_data[(int)best_val - 1]) {
+              loop_ub = (int)(m + ((double)a + 1.0)) - 1;
+              d1 = idx_data[loop_ub];
+              val = (int)(m + best_val) - 1;
+              if (d1 != idx_data[val]) {
+                vb = idx_data[val];
+                idx_data[loop_ub] = vb;
+                idx_data[val] = d1;
+                new_crit = computeCriterion_otf(
+                    idx_data, m, n, N, weights, p, crit_mode_data,
+                    crit_mode_size, wp_combos, sp_combos, thetaGrid, K_int, q,
+                    sigma2_fixed_data, sigma2_fixed_size, lambda_fixed_data,
+                    lambda_fixed_size, copulaType, is_glmm_approx,
+                    is_glmm_exact, is_copula_pcl, is_copula_pcl_godambe,
+                    is_indep_glm, modelTerms);
+                if (new_crit > current_crit + 1.0E-9) {
+                  current_crit = new_crit;
+                  improved = true;
+                } else {
+                  idx_data[loop_ub] = d1;
+                  idx_data[val] = vb;
+                }
+              }
+            }
+          }
+        }
+        i1 = (int)(m - 1.0);
+        for (a = 0; a < i1; a++) {
+          i2 = (int)(m + (1.0 - (((double)a + 1.0) + 1.0)));
+          for (b = 0; b < i2; b++) {
+            best_val = (((double)a + 1.0) + 1.0) + (double)b;
+            d1 = idx_data[(int)best_val - 1];
+            if (idx_data[a] != d1) {
+              vb = idx_data[a];
+              idx_data[a] = d1;
+              idx_data[(int)best_val - 1] = vb;
+              new_crit = computeCriterion_otf(
+                  idx_data, m, n, N, weights, p, crit_mode_data, crit_mode_size,
+                  wp_combos, sp_combos, thetaGrid, K_int, q, sigma2_fixed_data,
+                  sigma2_fixed_size, lambda_fixed_data, lambda_fixed_size,
+                  copulaType, is_glmm_approx, is_glmm_exact, is_copula_pcl,
+                  is_copula_pcl_godambe, is_indep_glm, modelTerms);
+              if (new_crit > current_crit + 1.0E-9) {
+                current_crit = new_crit;
+                improved = true;
+              } else {
+                idx_data[a] = vb;
+                idx_data[(int)best_val - 1] = d1;
+              }
+            }
+          }
         }
       }
     }
     best_crits_data[b_start_idx] = current_crit;
-    iter = best_idxs->size[0];
-    for (i1 = 0; i1 < iter; i1++) {
+    loop_ub = best_idxs->size[0];
+    for (i1 = 0; i1 < loop_ub; i1++) {
       best_idxs_data[i1 + best_idxs->size[0] * b_start_idx] = idx_data[i1];
     }
   }
+  emxFree_real_T(&block_of);
   emxFree_real_T(&start_designs);
   if (*best_crits_size <= 2) {
     if (*best_crits_size == 1) {
@@ -4808,6 +4898,7 @@ static void univariateOrdinalFisher(double linpred,
  *                double seed
  *                double num_starts
  *                const emxArray_real_T *startX
+ *                double swap_moves
  *                emxArray_real_T *optimalX
  *                double *optimalCrit
  *                emxArray_real_T *allDesigns
@@ -4825,9 +4916,9 @@ void DesignWizardVn_App_GapPrimary(
     int evalMethod_size[2], char crit_mode_data[], int crit_mode_size[2],
     double copulaType, double sigma2_fixed_data[], int sigma2_fixed_size[2],
     const double lambda_fixed_data[], int lambda_fixed_size[2], double seed,
-    double num_starts, const emxArray_real_T *startX, emxArray_real_T *optimalX,
-    double *optimalCrit, emxArray_real_T *allDesigns, double allCrits_data[],
-    int allCrits_size[1])
+    double num_starts, const emxArray_real_T *startX, double swap_moves,
+    emxArray_real_T *optimalX, double *optimalCrit, emxArray_real_T *allDesigns,
+    double allCrits_data[], int allCrits_size[1])
 {
   static const char cv5[18] = {'c', 'o', 'p', 'u', 'l', 'a', '_', 'p', 'c',
                                'l', '_', 'g', 'o', 'd', 'a', 'm', 'b', 'e'};
@@ -4986,6 +5077,8 @@ void DesignWizardVn_App_GapPrimary(
     lambda_fixed_size[0] = 0;
     lambda_fixed_size[1] = 0;
   }
+  /*  v1.1.0: optional whole-plot swap moves (0 = standard coordinate exchange,
+   * as in v1.0.0) */
   if (seed < 4.294967296E+9) {
     if (seed >= 0.0) {
       r = (unsigned int)seed;
@@ -5428,7 +5521,7 @@ void DesignWizardVn_App_GapPrimary(
       is_glmm_approx, is_glmm_exact, is_copula_pcl, is_copula_pcl_godambe,
       is_indep_glm, modelTerms,
       fmax(1.0, fmin(1024.0, rt_roundd_snf(num_starts))), has_start,
-      start_idx_vec, idxOpt_data, allIdxs, allCrits_data, &num_pts,
+      start_idx_vec, swap_moves, idxOpt_data, allIdxs, allCrits_data, &num_pts,
       &allCrits_size[0]);
   ub_data = allIdxs->data;
   emxFree_real_T(&r1);

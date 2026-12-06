@@ -4,7 +4,7 @@
  * File: DesignWizardVn_App_GapPrimary.h
  *
  * MATLAB Coder version            : 24.1
- * C/C++ source code generated on  : 08-Oct-2026 16:49:52
+ * C/C++ source code generated on  : 23-Nov-2026 17:13:35
  */
 
 #ifndef DESIGNWIZARDVN_APP_GAPPRIMARY_H
@@ -31,9 +31,9 @@ extern void DesignWizardVn_App_GapPrimary(
     int evalMethod_size[2], char crit_mode_data[], int crit_mode_size[2],
     double copulaType, double sigma2_fixed_data[], int sigma2_fixed_size[2],
     const double lambda_fixed_data[], int lambda_fixed_size[2], double seed,
-    double num_starts, const emxArray_real_T *startX, emxArray_real_T *optimalX,
-    double *optimalCrit, emxArray_real_T *allDesigns, double allCrits_data[],
-    int allCrits_size[1]);
+    double num_starts, const emxArray_real_T *startX, double swap_moves,
+    emxArray_real_T *optimalX, double *optimalCrit, emxArray_real_T *allDesigns,
+    double allCrits_data[], int allCrits_size[1]);
 
 #ifdef __cplusplus
 }

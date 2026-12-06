@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .lmm_start import lmm_design, model_matrix
+
 
 # --------------------------------------------------------------------------
 # Binary location
@@ -93,11 +95,12 @@ def write_inputs(params: dict[str, Any], work_dir: Path) -> None:
     """
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # priorMean.csv (1 x p)
-    _write_row_vector(work_dir / "priorMean.csv", params["prior_mean"])
-
-    # priorCov.csv (p x p)
-    _write_matrix(work_dir / "priorCov.csv", params["prior_cov"])
+    # priorMean.csv (1 x p) and priorCov.csv (p x p): the prior the criterion is
+    # averaged over: the given prior mapped to the criterion's scale when the two
+    # differ (validation.map_prior_to_pa for the marginal criteria,
+    # validation.map_prior_to_conditional for the exact GLMM), otherwise as given.
+    _write_row_vector(work_dir / "priorMean.csv", params.get("prior_mean_eval", params["prior_mean"]))
+    _write_matrix(work_dir / "priorCov.csv", params.get("prior_cov_eval", params["prior_cov"]))
 
     # wp_levels.csv (one row per WP factor, NaN-padded)
     _write_matrix(
@@ -137,6 +140,9 @@ def write_inputs(params: dict[str, Any], work_dir: Path) -> None:
         f.write(f"evalMethod={params['eval_method']}\n")
         f.write(f"crit_mode={params['crit_mode']}\n")
         f.write(f"num_starts={params['num_starts']}\n")
+        # Search moves: 1 = coordinate exchange plus sub-plot and whole-plot
+        # swap passes (default), 0 = coordinate exchange only (v1.0.0).
+        f.write(f"swap_moves={1 if params.get('swap_moves', True) else 0}\n")
         # Prior integration rule (binary default is axial)
         f.write(f"quadrature={params.get('quadrature', 'axial')}\n")
         if params.get("quadrature", "axial") == "gjs":
@@ -227,18 +233,65 @@ def parse_outputs(work_dir: Path, stdout: str) -> dict[str, Any]:
 # Public entry point
 # --------------------------------------------------------------------------
 
+def run_lmm(params: dict[str, Any]) -> dict[str, Any]:
+    """
+    eval_method = "lmm": D-optimal split-plot design for a normal linear mixed
+    model (V = I + gamma J, intercept). Pure Python; no prior and no binary.
+    The criterion is log det sum_i X_i' V^{-1} X_i, not an ordinal D-criterion.
+    """
+    t0 = time.perf_counter()
+    lmm = lmm_design(
+        params["n_sizes"], params["wp_levels"], params["sp_levels"],
+        params["model_terms"], params["lmm_gamma"],
+        num_starts=params.get("lmm_starts", 100), seed=params["seed"],
+        swaps=params.get("swap_moves", True),
+    )
+    design = model_matrix(lmm["design"], params["model_terms"])
+    return {
+        "design_matrix": design,
+        "d_criterion": lmm["criterion"],
+        "n_rows": len(design),
+        "n_cols": len(design[0]) if design else 0,
+        "raw_stdout": "",
+        "elapsed_sec": time.perf_counter() - t0,
+        "lmm_start": None,
+        "lmm_gamma": lmm["gamma"],
+        "binary_path": None,
+    }
+
+
 def run_optimization(params: dict[str, Any], timeout_sec: float = 600.0) -> dict[str, Any]:
     """
     End-to-end: write inputs, spawn binary, parse outputs. Cleans up tempdir
     on success; leaves it in place on failure so the user can inspect.
+    eval_method = "lmm" is handled in Python without the binary.
     """
+    if params.get("eval_method") == "lmm":
+        return run_lmm(params)
     work_dir = Path(tempfile.mkdtemp(prefix="pcl_designer_"))
     cleanup = True
     try:
+        lmm_info = None
+        if params.get("warm_start") == "lmm":
+            t0 = time.perf_counter()
+            lmm = lmm_design(
+                params["n_sizes"], params["wp_levels"], params["sp_levels"],
+                params["model_terms"], params["lmm_gamma"],
+                num_starts=params.get("lmm_starts", 100), seed=params["seed"],
+                swaps=params.get("swap_moves", True),
+            )
+            lmm_info = {
+                "gamma": lmm["gamma"],
+                "criterion": lmm["criterion"],
+                "elapsed_sec": time.perf_counter() - t0,
+                "design": lmm["design"],
+            }
+            params = dict(params, start_design=lmm["design"])
         write_inputs(params, work_dir)
         stdout, elapsed = run_binary(work_dir, timeout_sec=timeout_sec)
         result = parse_outputs(work_dir, stdout)
         result["elapsed_sec"] = elapsed
+        result["lmm_start"] = lmm_info
         result["binary_path"] = str(binary_path())
         return result
     except Exception:

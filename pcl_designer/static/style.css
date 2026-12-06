@@ -170,18 +170,6 @@ th { background: var(--bg-alt); font-weight: 500; position: sticky; top: 0; }
 tbody tr:hover { background: var(--bg-alt); }
 .wp-block-col { background: var(--bg-alt); font-weight: 500; }
 
-details.raw { margin-top: 1em; }
-details.raw summary { cursor: pointer; color: var(--muted); }
-details.raw pre {
-  background: #fff;
-  border: 1px solid var(--border);
-  padding: 0.8em;
-  border-radius: 4px;
-  overflow-x: auto;
-  font-size: 0.85em;
-  max-height: 300px;
-}
-
 .error-box {
   border-color: var(--error);
   background: #ffeef0;
@@ -231,3 +219,10 @@ footer {
 .converter-out { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6em; }
 .converter-out .hint { margin: 0; }
 @media (max-width: 560px) { .converter-body { grid-template-columns: 1fr; } }
+
+.checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
+  font-weight: normal;
+}

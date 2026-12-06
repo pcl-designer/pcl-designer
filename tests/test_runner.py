@@ -55,7 +55,8 @@ def test_n_sizes_csv_is_row_vector(tmp_path: Path):
 
 
 def test_priorcov_default_is_diagonal(tmp_path: Path):
-    params = validate_payload(_baseline_payload())
+    # Exact GLMM: the prior is written as given (no population-averaged mapping).
+    params = validate_payload(dict(_baseline_payload(), eval_method="glmm_exact"))
     write_inputs(params, tmp_path)
     with (tmp_path / "priorCov.csv").open() as f:
         rows = [[float(v) for v in r] for r in csv.reader(f)]
@@ -169,3 +170,29 @@ def test_config_txt_writes_quadrature(tmp_path: Path):
     text = (tmp_path / "config.txt").read_text()
     assert "quadrature=gjs" in text
     assert "gjs_radii=2" in text and "gjs_rotations=1" in text
+
+
+def test_config_txt_swap_moves_default_and_off(tmp_path: Path):
+    write_inputs(validate_payload(_baseline_payload()), tmp_path)
+    assert "swap_moves=1" in (tmp_path / "config.txt").read_text()
+    write_inputs(validate_payload(_baseline_payload() | {"swap_moves": False}), tmp_path)
+    assert "swap_moves=0" in (tmp_path / "config.txt").read_text()
+
+
+def test_write_inputs_writes_mapped_prior_for_pcl(tmp_path: Path):
+    # PCL (default method): priorMean/priorCov are the prior mapped to the
+    # population-averaged scale, N(D mu + d, D Sigma D).
+    import math
+    params = validate_payload(_baseline_payload())
+    write_inputs(params, tmp_path)
+    c = (1 + 0.346 * 2.5) ** -0.5
+    with (tmp_path / "priorMean.csv").open() as f:
+        mean = [float(v) for v in next(csv.reader(f))]
+    with (tmp_path / "priorCov.csv").open() as f:
+        cov = [[float(v) for v in r] for r in csv.reader(f)]
+    assert mean[0] == pytest.approx(0.0)
+    assert mean[1] == pytest.approx(math.log(c)) and mean[2] == pytest.approx(math.log(c))
+    assert all(v == pytest.approx(0.0) for v in mean[3:])
+    assert cov[0][0] == pytest.approx(0.25 * c * c)
+    assert cov[1][1] == pytest.approx(0.25) and cov[2][2] == pytest.approx(0.25)
+    assert cov[3][3] == pytest.approx(0.25 * c * c)

@@ -99,7 +99,7 @@ pcl-designer/
 ├── scripts/build_binary.sh    ← builds C source + bundles runtime libs
 ├── binaries/                  ← populated by build_binary.sh (gitignored)
 ├── packaging/pcl_designer.spec
-├── tests/{test_validation,test_runner,test_app}.py
+├── tests/{test_validation,test_runner,test_app,test_lmm_start}.py
 └── .github/workflows/release.yml
 ```
 
@@ -114,13 +114,73 @@ paper's reproducibility archive. It writes seven artifacts into a temporary dire
 | `priorCov.csv` | p × p | Defaults to 0.25 · I |
 | `wp_levels.csv` | #WP × max_levels | NaN-padded |
 | `sp_levels.csv` | #SP × max_levels | NaN-padded |
-| `modelTerms.csv` | #terms × max_term_len | Zero-padded |
+| `modelTerms.csv` | #terms × max_term_len | Zero-padded; a repeated index is a power (`1,1` = x₁²) |
 | `n_sizes.csv` | 1 × m | Block sizes per whole plot |
-| `config.txt` | Key=value | `m`, `K`, `seed`, `copula_type` (0 = Frank, 1 = Clayton), `sigma2_fixed`, `lambda_fixed`, `evalMethod`, `crit_mode`, `num_starts`, `quadrature` (`axial` default, or `gjs`), `gjs_radii` (default 2), `gjs_rotations` (default 1), `write_restarts` (0 default; 1 writes `restart_design_NN.csv` and `restart_diagnostics.csv`) |
+| `config.txt` | Key=value | `m`, `K`, `seed`, `copula_type` (0 = Frank, 1 = Clayton), `sigma2_fixed`, `lambda_fixed`, `evalMethod`, `crit_mode`, `num_starts`, `quadrature` (`axial` default, or `gjs`), `gjs_radii` (default 2), `gjs_rotations` (default 1), `write_restarts` (0 default; 1 writes `restart_design_NN.csv` and `restart_diagnostics.csv`), `swap_moves` (1 default from the app, 0 = coordinate exchange only; the binary itself defaults to 0) |
 | `start_design.csv` (optional) | N × #factors | Warm start: factor levels of every run, whole-plot factors first, rows grouped by whole plot. When present it replaces the random starting design of restart 1. |
 
 Then spawns `production_ce` with the tempdir as cwd, parses
 `OptimalDesign_Output.csv` and the `D-Criterion:` line from stdout.
+
+### Design methods
+
+`eval_method` selects the design criterion.
+
+| `eval_method` | Method | Use it when |
+|---|---|---|
+| `lmm` | D-optimal split-plot design for a normal linear mixed model, Var(**y**_i) ∝ **I** + γ**J**, with an intercept | The prior on the coefficients is centered at zero. The design needs no prior and takes seconds. It runs in Python (`lmm_start.py`), not in the binary. |
+| `glmm_exact` | Pseudo-Bayesian D-optimal design under the exact cumulative-logit GLMM | Effects are expected away from zero and the K^n outcomes of a whole plot are affordable. It is the reference. |
+| `copula_pcl` (default) | The same criterion with the pairwise composite likelihood (PCL) copula surrogate | Effects are expected away from zero and the exact GLMM is too slow (larger blocks, more categories, more restarts). |
+| `indep_glm` | Cumulative-logit model that ignores the whole-plot correlation | Comparison only. |
+
+For `lmm` the reported criterion is log det Σ_i **X**_i′**V**⁻¹**X**_i, not an ordinal D-criterion, and γ defaults to σ²/(π²/3) (set it with `lmm_gamma`; `lmm_starts` restarts, default 100).
+
+### Completely randomized designs (independent responses)
+
+`structure = "completely_randomized"` designs N independent runs. The request gives `N` (at least 4), `K`, the factors in `sp_levels` (or `levels`, with `wp_levels` empty), `model_terms`, and optionally the prior, `crit_mode`, `num_starts`, `quadrature` and `seed`. `eval_method` is `indep_glm` (the ordinal GLM, the default) or `lmm` (the D-optimal design for a normal response, with γ = 0, so its criterion is log det **X**′**X**). `copula_pcl` and `glmm_exact` are rejected, because they model whole-plot correlation. The app passes the request to the binary as two internal blocks of ⌊N/2⌋ and ⌈N/2⌉ runs with swap moves off and the prior used as given (there is no random effect, so no mapping). The block split does not affect either criterion, which sums over independent runs. The response echoes `structure`, `N` and `run_order`, a random permutation of 1..N fixed by the seed giving the position at which each run is carried out. Factor labels are `X1`, `X2`, .... Without `structure`, or with `structure = "split_plot"`, requests behave as before.
+
+### Prior scale (population-averaged mapping)
+
+The prior is a prior in gap coordinates (alpha_1, log Delta_1, ..., beta_1, ...) on one of two scales, set by
+`prior_scale`. The exact GLMM has conditional coefficients. The PCL surrogate and the independence GLM model each
+response's marginal distribution, so their coefficients are population-averaged, smaller than the conditional
+ones by about c = (1 + 0.346 sigma^2)^(-1/2) (Zeger, Liang and Albert, 1988, *Biometrics* 44:1049-1060). Either
+scale is a valid way to state prior knowledge. The app maps the prior before writing `priorMean.csv` and
+`priorCov.csv` only when the prior and the criterion are on different scales:
+
+- `prior_scale = "conditional"` (the default) with `copula_pcl` or `indep_glm`: theta_PA = D theta + d with
+  D = diag(c, 1_{K-2}, c 1_q) and d = (0, log(c) 1_{K-2}, 0_q), so N(mu, Sigma) becomes N(D mu + d, D Sigma D).
+  This multiplies alpha_1 and every beta by c and adds log c to every log-gap, so that T(D theta + d) = c T(theta).
+- `prior_scale = "population_averaged"` with `glmm_exact`: the inverse, N(D^-1 (mu - d), D^-1 Sigma D^-1).
+- Otherwise the prior is used as given. The linear mixed model uses no prior.
+
+The mapping uses the whole-plot variance `sigma2_fixed` (c = 0.732 at the default 2.5) and costs nothing at
+search time. The response echoes `prior_scale`, `prior_mapping` (`none`, `to_population_averaged` or
+`to_conditional`) and `pa_constant`. For backward compatibility a request without `prior_scale` may still send
+`pa_mapping = false` with a marginal method, which means the prior is already population-averaged.
+
+### Search moves
+
+With `swap_moves` true (the default), each coordinate-exchange pass is followed by a pass that swaps the
+sub-plot settings of two runs in different whole plots and a pass that swaps the settings of two whole
+plots, repeated until no move improves the criterion. Coordinate exchange alone cannot make these moves
+without passing through a worse design. Swaps cost more per restart but find better designs at high
+parameter dimension; in the accompanying paper's case study (p = 18), 15 restarts with swaps found better
+designs than 100 restarts without them in less than half the time. Set `swap_moves` to false for
+coordinate exchange alone, as in v1.0.0. The `lmm` method uses the same moves.
+
+### Linear-mixed-model warm start
+
+With `warm_start = "lmm"` in the request (or *Warm start: linear-mixed-model design* in the web form),
+`lmm_start.py` first builds the D-optimal split-plot design for a normal response with a shared
+whole-plot random effect, Var(**y**_i) ∝ **I** + γ**J**, and an intercept, by coordinate exchange over
+the same candidate level combinations (`lmm_starts` restarts, default 100, same seed). The variance
+ratio γ defaults to σ²/(π²/3), the whole-plot-to-residual ratio on the latent logistic scale, and can be
+set with `lmm_gamma`. The design is passed to the binary as `start_design.csv`, so it replaces the random
+starting design of restart 1. The LMM information does not depend on the regression coefficients, so
+this step needs no prior and takes seconds. When the coefficient prior is centered at zero the LMM design
+is close to optimal for the ordinal criterion; otherwise it is a strong starting design for the ordinal
+search.
 
 ### Building the binaries
 
@@ -176,6 +236,18 @@ MIT — see `LICENSE`.
 
 ## Changelog
 
+- **v1.1.0** --- Design methods and search moves.
+  - Swap moves (`swap_moves`, on by default): sub-plot swaps between whole plots and whole-plot swaps after each coordinate-exchange pass, in the binary and in the LMM search. With `swap_moves=0` the binary reproduces v1.0.0 exactly.
+  - New `eval_method = "lmm"`: the D-optimal split-plot design for a normal linear mixed model, computed in Python without a prior (`pcl_designer/lmm_start.py`).
+  - Linear-mixed-model warm start for the ordinal methods (`warm_start = "lmm"`, `lmm_gamma`, `lmm_starts`).
+  - The independence GLM is offered as `eval_method = "indep_glm"`. `glmm_approx`, a conditional-GLMM approximation that the web form had mislabeled as the independence GLM, is no longer accepted.
+  - The web form has a *Method* section with guidance on choosing among the four methods.
+  - Prior scale (`prior_scale`, `conditional` by default or `population_averaged`): the prior is mapped only when it and the criterion are on different scales, to the population-averaged scale of `copula_pcl` and `indep_glm`, N(D mu + d, D Sigma D) with c = (1 + 0.346 sigma^2)^(-1/2), or back to the conditional scale of `glmm_exact`. The web form shows sigma^2 for every method and a *Prior is stated on* choice for every method that uses a prior; with `lmm` it hides the prior inputs, prior integration, criterion mode, restart count and timeout, and the server ignores any prior sent; the result panel reports the mapping and c. `pa_mapping = false` is still accepted with its old meaning.
+  - Completely randomized designs for independent ordinal responses (`structure = "completely_randomized"`, `N`): the ordinal GLM (`indep_glm`) or the linear model (`lmm` with γ = 0), no σ², no prior mapping and no swap moves, and a seeded randomized run order. The web form has a *Structure* choice. `lmm_gamma = 0` is now accepted.
+  - Requests with fewer runs than model terms plus one are rejected. The engine's ridge used to return a finite but meaningless criterion for them.
+  - The web form lists the method right after the design structure and shows only the inputs the chosen method uses. The results page no longer shows the binary's raw output, which stays in the JSON download (`raw_stdout`).
+  - Quadratic model terms in the web form: a *Full quadratic* quick-fill button, the hint `1 1` = quadratic term, result labels such as `WP1²`, and a validation error when a term's power is not below the factor's number of distinct levels (e.g. a squared two-level factor). The binary already accepted repeated indices in `modelTerms.csv`.
+  - The binary's log line now reads "Search moves: coordinate exchange + sub-plot and whole-plot swaps". The search itself is unchanged.
 - **v1.0.0** --- First public release, the version cited in the accompanying paper.
   - Coordinate-exchange search for split-plot designs with an ordinal response under the PCL copula surrogate (`copula_pcl`; Frank or Clayton copula) or the exact GLMM (`glmm_exact`), with the exact copula and the independence GLM available for diagnostics.
   - Fisher scores by central finite differences in the effective coordinates (the sub-plot linear predictors and the cutpoints), mapped to the full parameter vector by the chain rule: min(*p*, *n*+*K*-1) coordinates for the exact GLMM and min(*p*, *K*+1) for the PCL surrogate.

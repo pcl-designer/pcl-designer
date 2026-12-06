@@ -94,6 +94,31 @@ def test_factor_levels_must_have_at_least_2():
         validate_payload(payload)
 
 
+def test_quadratic_term_accepted_for_three_level_factor():
+    payload = _baseline_payload() | {
+        "sp_levels": [[-1, 0, 1], [-1, 0, 1]],
+        "model_terms": [[1], [2], [3], [1, 2], [1, 3], [2, 3], [2, 2], [3, 3]],
+    }
+    p = validate_payload(payload)
+    assert p["model_terms"][-2:] == [[2, 2], [3, 3]]
+    assert p["term_labels"][-2:] == ["SP1²", "SP2²"]
+
+
+def test_quadratic_term_rejected_for_two_level_factor():
+    payload = _baseline_payload() | {"model_terms": [[1], [2], [3], [1, 1]]}
+    with pytest.raises(ValidationError, match="only 2 distinct levels"):
+        validate_payload(payload)
+
+
+def test_cubic_term_needs_four_levels():
+    payload = _baseline_payload() | {
+        "sp_levels": [[-1, 0, 1], [-1, 0, 1]],
+        "model_terms": [[1], [2], [3], [2, 2, 2]],
+    }
+    with pytest.raises(ValidationError, match="power 3"):
+        validate_payload(payload)
+
+
 def test_model_term_factor_index_out_of_range():
     payload = _baseline_payload() | {"model_terms": [[5]]}
     with pytest.raises(ValidationError, match="outside the declared"):
@@ -175,6 +200,11 @@ class TestModelTermLabels:
 
     def test_empty_terms_list(self):
         assert model_term_labels([], num_wp_factors=1, num_sp_factors=2) == []
+
+    def test_quadratic_terms_shown_as_powers(self):
+        terms = [[1, 1], [3, 3], [1, 1, 2], [2, 2, 2]]
+        labels = model_term_labels(terms, num_wp_factors=1, num_sp_factors=2)
+        assert labels == ["WP1²", "SP2²", "WP1²·SP1", "SP1³"]
 
     def test_all_wp_no_sp(self):
         terms = [[1], [2], [1, 2]]
@@ -378,3 +408,197 @@ def test_gjs_radii_bounds():
     payload["gjs_radii"] = 10
     with pytest.raises(ValidationError):
         validate_payload(payload)
+
+
+# --- Population-averaged prior mapping -------------------------------------
+
+def test_pa_mapping_default_on_for_pcl():
+    import math
+    p = validate_payload(_baseline_payload())
+    c = (1 + 0.346 * 2.5) ** -0.5
+    assert p["pa_mapping"] is True
+    assert p["pa_constant"] == pytest.approx(c)
+    assert abs(c - 0.732) < 1e-3
+    # Given prior is kept; the evaluation prior is mapped.
+    assert all(v == 0.0 for v in p["prior_mean"])
+    assert p["prior_mean_eval"][1] == pytest.approx(math.log(c))
+    assert p["prior_cov_eval"][0][0] == pytest.approx(0.25 * c * c)
+
+
+def test_pa_mapping_scales_mean_and_full_covariance():
+    pl = _baseline_payload()
+    pl["sigma2_fixed"] = 1.0
+    pl["prior_mean"] = [0.5, 0.1, -0.2, 1.0, -1.0, 0.5, 0.0, 0.3, -0.3]
+    pl["prior_cov"] = [[0.25 if i == j else 0.05 for j in range(9)] for i in range(9)]
+    p = validate_payload(pl)
+    c = (1 + 0.346) ** -0.5
+    D = [c, 1, 1] + [c] * 6
+    import math
+    d = [0, math.log(c), math.log(c)] + [0] * 6
+    for i in range(9):
+        assert p["prior_mean_eval"][i] == pytest.approx(D[i] * pl["prior_mean"][i] + d[i])
+        for j in range(9):
+            assert p["prior_cov_eval"][i][j] == pytest.approx(D[i] * pl["prior_cov"][i][j] * D[j])
+
+
+def test_pa_mapping_not_applied_to_exact_glmm_or_lmm():
+    for meth in ("glmm_exact", "lmm"):
+        p = validate_payload(dict(_baseline_payload(), eval_method=meth))
+        assert p["pa_mapping"] is False and p["pa_constant"] is None
+        assert p["prior_mean_eval"] == p["prior_mean"]
+        assert p["prior_cov_eval"] == p["prior_cov"]
+
+
+def test_pa_mapping_applies_to_indep_glm_and_can_be_turned_off():
+    p = validate_payload(dict(_baseline_payload(), eval_method="indep_glm"))
+    assert p["pa_mapping"] is True
+    p = validate_payload(dict(_baseline_payload(), pa_mapping=False))
+    assert p["pa_mapping"] is False
+    assert p["prior_scale"] == "population_averaged"  # legacy meaning
+    assert p["prior_cov_eval"] == p["prior_cov"]
+
+
+# --- Prior scale (conditional or population-averaged) -----------------------
+
+def _general_prior(pl):
+    pl["sigma2_fixed"] = 1.0
+    pl["prior_mean"] = [0.5, 0.1, -0.2, 1.0, -1.0, 0.5, 0.0, 0.3, -0.3]
+    pl["prior_cov"] = [[0.25 if i == j else 0.05 for j in range(9)] for i in range(9)]
+    return pl
+
+
+def test_prior_scale_default_is_conditional():
+    p = validate_payload(_baseline_payload())
+    assert p["prior_scale"] == "conditional"
+    assert p["prior_mapping"] == "to_population_averaged"
+
+
+def test_population_averaged_prior_mapped_to_conditional_for_exact_glmm():
+    import math
+    pl = _general_prior(_baseline_payload())
+    pl |= {"eval_method": "glmm_exact", "prior_scale": "population_averaged"}
+    p = validate_payload(pl)
+    c = (1 + 0.346) ** -0.5
+    D = [c, 1, 1] + [c] * 6
+    d = [0, math.log(c), math.log(c)] + [0] * 6
+    assert p["prior_mapping"] == "to_conditional" and p["pa_mapping"] is False
+    assert p["pa_constant"] == pytest.approx(c)
+    for i in range(9):
+        assert p["prior_mean_eval"][i] == pytest.approx((pl["prior_mean"][i] - d[i]) / D[i])
+        for j in range(9):
+            assert p["prior_cov_eval"][i][j] == pytest.approx(pl["prior_cov"][i][j] / (D[i] * D[j]))
+
+
+def test_conditional_to_pa_and_back_is_identity():
+    from pcl_designer.validation import map_prior_to_pa, map_prior_to_conditional
+    pl = _general_prior(_baseline_payload())
+    m1, S1, _ = map_prior_to_pa(pl["prior_mean"], pl["prior_cov"], 4, 2.5)
+    m2, S2, _ = map_prior_to_conditional(m1, S1, 4, 2.5)
+    assert m2 == pytest.approx(pl["prior_mean"])
+    for i in range(9):
+        assert S2[i] == pytest.approx(pl["prior_cov"][i])
+
+
+def test_no_mapping_when_prior_and_criterion_share_a_scale():
+    cases = [("glmm_exact", "conditional"), ("copula_pcl", "population_averaged"),
+             ("indep_glm", "population_averaged"), ("lmm", "conditional"),
+             ("lmm", "population_averaged")]
+    for meth, scale in cases:
+        p = validate_payload(dict(_baseline_payload(), eval_method=meth, prior_scale=scale))
+        assert p["prior_mapping"] == "none" and p["pa_constant"] is None, (meth, scale)
+        assert p["prior_mean_eval"] == p["prior_mean"]
+
+
+def test_prior_scale_overrides_legacy_pa_mapping_and_rejects_bad_value():
+    p = validate_payload(dict(_baseline_payload(), pa_mapping=False, prior_scale="conditional"))
+    assert p["prior_mapping"] == "to_population_averaged"
+    with pytest.raises(ValidationError, match="prior_scale"):
+        validate_payload(dict(_baseline_payload(), prior_scale="marginal"))
+
+
+def test_lmm_ignores_any_prior_sent():
+    """The LMM uses no prior: a prior of the wrong size must not block the request."""
+    p = validate_payload(dict(_baseline_payload(), eval_method="lmm",
+                              prior_mean=[1.0, 2.0], prior_cov=[[1.0]]))
+    assert p["prior_mapping"] == "none"
+    assert p["prior_mean"] == [0.0] * p["p_dim"]
+
+
+
+# --- Completely randomized designs (independent responses) -----------------
+
+def _crd_payload(**kw):
+    p = {"structure": "completely_randomized", "N": 13, "K": 3,
+         "sp_levels": [[-1, 0, 1], [-1, 0, 1]],
+         "model_terms": [[1], [2], [1, 2], [1, 1], [2, 2]], "seed": 5}
+    p.update(kw)
+    return p
+
+
+def test_crd_defaults_to_ordinal_glm_with_internal_blocks_and_no_swaps():
+    p = validate_payload(_crd_payload())
+    assert p["structure"] == "completely_randomized" and p["N"] == 13
+    assert p["eval_method"] == "indep_glm"
+    assert p["n_sizes"] == [6, 7] and p["num_wp_factors"] == 0
+    assert p["swap_moves"] is False
+    assert p["term_labels"] == ["X1", "X2", "X1·X2", "X1²", "X2²"]
+
+
+def test_crd_never_maps_the_prior():
+    for scale in ("conditional", "population_averaged"):
+        p = validate_payload(_crd_payload(prior_scale=scale, sigma2_fixed=10.0,
+                                          prior_mean=[-0.5, 0.0, 1.0, -1.0, 0.5, 0.5, -0.5]))
+        assert p["prior_mapping"] == "none" and p["pa_constant"] is None
+        assert p["prior_mean_eval"] == p["prior_mean"]
+        assert p["prior_scale"] == "as_given"
+
+
+def test_crd_linear_model_uses_gamma_zero():
+    p = validate_payload(_crd_payload(eval_method="lmm", lmm_gamma=1.5))
+    assert p["lmm_gamma"] == 0.0
+
+
+def test_crd_rejects_whole_plot_methods_and_factors():
+    for meth in ("copula_pcl", "glmm_exact"):
+        with pytest.raises(ValidationError, match="need the split-plot structure"):
+            validate_payload(_crd_payload(eval_method=meth))
+    with pytest.raises(ValidationError, match="no whole-plot factors"):
+        validate_payload(_crd_payload(wp_levels=[[-1, 1]]))
+    with pytest.raises(ValidationError, match="N"):
+        validate_payload(_crd_payload(N=3))
+
+
+def test_crd_run_order_is_a_seeded_permutation():
+    a = validate_payload(_crd_payload())["run_order"]
+    b = validate_payload(_crd_payload())["run_order"]
+    c = validate_payload(_crd_payload(seed=6))["run_order"]
+    assert a == b and sorted(a) == list(range(1, 14)) and a != c
+
+
+def test_crd_accepts_levels_key():
+    pl = _crd_payload()
+    pl["levels"] = pl.pop("sp_levels")
+    assert validate_payload(pl)["num_sp_factors"] == 2
+
+
+def test_split_plot_requests_unchanged_by_structure_key():
+    a = validate_payload(_baseline_payload() | {"seed": 3})
+    b = validate_payload(_baseline_payload() | {"seed": 3, "structure": "split_plot"})
+    assert a == b
+    assert a["structure"] == "split_plot" and a["run_order"] is None and a["N"] == 40
+    with pytest.raises(ValidationError, match="structure"):
+        validate_payload(_baseline_payload() | {"structure": "blocked"})
+
+
+
+def test_too_few_runs_for_the_model_rejected():
+    terms = [[1], [2], [3], [1, 2], [1, 3], [2, 3], [1, 1], [2, 2], [3, 3]]
+    lv = [[-1, 0, 1]] * 3
+    with pytest.raises(ValidationError, match="at least 10 runs"):
+        validate_payload({"structure": "completely_randomized", "N": 9, "K": 3,
+                          "sp_levels": lv, "model_terms": terms})
+    p = validate_payload({"structure": "completely_randomized", "N": 10, "K": 3,
+                          "sp_levels": lv, "model_terms": terms})
+    assert p["N"] == 10
+    with pytest.raises(ValidationError, match="at least 7 runs"):
+        validate_payload(_baseline_payload() | {"m": 2, "n": 3})
